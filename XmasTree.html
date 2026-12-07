@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>XmasTree</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #04060d; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; left: 18px; bottom: 18px; padding: 10px 14px;
+    font: 13px/1.6 "Microsoft YaHei", sans-serif; color: #cfe0ff;
+    background: rgba(8, 10, 22, .55); border-radius: 10px;
+    pointer-events: none; user-select: none; letter-spacing: .3px;
+  }
+  #hud b { color: #ffe6f2; font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><b>圣诞树 · 粒子</b><br><span id="stat">—</span><br>拖动旋转 · 滚轮缩放 · 空格暂停自转</div>
+<script>
+"use strict";
+window.addEventListener("error", e => {
+  const el = document.getElementById("stat");
+  if (el) el.textContent = "ERR: " + e.message;
+});
+const TAU = Math.PI * 2;
+
+// ============================ 配色表 ============================
+const LEAF_STOPS = [
+  [0.00, [0.14, 0.92, 0.22]], [0.26, [0.05, 0.92, 0.40]],
+  [0.46, [0.10, 0.86, 0.74]], [0.66, [0.30, 0.62, 1.00]],
+  [0.84, [0.74, 0.38, 1.00]], [1.00, [1.00, 0.42, 0.78]],
+];
+const TRUNK_STOPS = [
+  [0.00, [0.95, 0.42, 0.16]], [0.45, [1.00, 0.74, 0.28]],
+  [0.75, [1.00, 0.55, 0.55]], [1.00, [0.92, 0.42, 0.92]],
+];
+const GROUND_STOPS = [
+  [0.00, [0.60, 0.78, 1.00]], [0.55, [0.78, 0.88, 1.00]], [1.00, [1.00, 0.80, 0.94]],
+];
+function lerpStops(stops, t) {
+  t = Math.min(1, Math.max(0, t));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
+    if (t >= t0 && t <= t1) {
+      const k = (t - t0) / (t1 - t0 || 1e-9);
+      return [c0[0] + (c1[0] - c0[0]) * k, c0[1] + (c1[1] - c0[1]) * k, c0[2] + (c1[2] - c0[2]) * k];
+    }
+  }
+  return stops[stops.length - 1][1].slice();
+}
+function smoothstep(e0, e1, x) {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0 || 1e-9)));
+  return t * t * (3 - 2 * t);
+}
+let seed = 20241225;
+function rnd() { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; }
+function gauss() { return (rnd() + rnd() + rnd() + rnd() - 2) * 0.7; }
+
+// ============================ 粒子生成 ============================
+const H = 2.92, R0 = 1.52, TIERS = 8, BASE_Y = -0.34;
+const pos = [], col = [], siz = [];
+
+const step = H / TIERS;
+for (let k = 0; k < TIERS; k++) {
+  const n = 9000;
+  const y0 = k * step * 0.94, y1 = y0 + step * 1.26;
+  const r0 = R0 * Math.pow(Math.max(0.06, 1 - y0 / H), 0.92);
+  const r1 = r0 * 0.50;
+  for (let i = 0; i < n; i++) {
+    const u = Math.pow(rnd(), 0.78), q = Math.pow(rnd(), 0.62);
+    const ang = rnd() * TAU + k * 0.55;
+    const rr = (r1 + (r0 - r1) * Math.pow(u, 1.20)) * q;
+    const droop = 0.20 * Math.pow(q, 2.2) * (0.35 + 0.65 * u);
+    let yy = y0 + (y1 - y0) * u - droop + gauss() * 0.010;
+    let xx = rr * Math.cos(ang) + gauss() * 0.008;
+    let zz = rr * Math.sin(ang) + gauss() * 0.008;
+    const tip = smoothstep(0.90, 1.00, yy / H), shrink = 1 - 0.55 * tip;
+    xx *= shrink; zz *= shrink;
+    let t = Math.min(1, Math.max(0, yy / H + 0.055 * Math.sin(2 * ang)));
+    let c = lerpStops(LEAF_STOPS, t);
+    const gray = (c[0] + c[1] + c[2]) / 3;
+    c = c.map(v => Math.min(1, Math.max(0, gray + (v - gray) * 1.55)));
+    const rim = smoothstep(0.70, 1.0, q);
+    const tiop = rim * smoothstep(0.78, 1.0, u);
+    const bri = (0.52 + 0.62 * rim + 0.26 * rnd()) * (0.78 + 0.42 * (1 - t)) * (0.68 + 1.60 * tiop);
+    c = c.map(v => v * bri);
+    let s = 0.85 + 0.95 * rnd() + 0.5 * rim + 0.55 * tiop;
+    if (rnd() < 0.045) {
+      const kk = 0.55 + 0.45 * rnd();
+      c = [1.0 * kk, 0.78 * kk, 0.34 * kk]; s += 0.9;
+    }
+    pos.push(xx, yy, zz); col.push(c[0], c[1], c[2]); siz.push(s);
+  }
+}
+
+for (let i = 0; i < 7000; i++) {
+  const ty = BASE_Y + Math.pow(rnd(), 0.85) * (0.16 - BASE_Y);
+  const th = rnd() * TAU;
+  const tyn = (ty - BASE_Y) / (0.16 - BASE_Y);
+  const tr = 0.098 * (1 - 0.42 * tyn) * (0.30 + 0.70 * Math.pow(rnd(), 0.45));
+  const base = lerpStops(TRUNK_STOPS, tyn * 0.55);
+  const grain = 0.45 + 0.55 * Math.abs(Math.sin(ty * 26 + th * 3));
+  const topfade = Math.pow(Math.min(1, Math.max(0, (0.16 - ty) / 0.055)), 0.6);
+  const tb = (0.13 + 0.24 * rnd()) * grain * topfade;
+  pos.push(tr * Math.cos(th), ty, tr * Math.sin(th));
+  col.push((base[0] * 0.55 + 0.3025) * tb, (base[1] * 0.55 + 0.165) * tb,
+           (base[2] * 0.55 + 0.055) * tb);
+  siz.push(0.9 + 1.1 * rnd());
+}
+
+for (let i = 0; i < 12000; i++) {
+  const gr = 3.05 * Math.sqrt(rnd()), ga = rnd() * TAU;
+  const gy = BASE_Y + gauss() * 0.012 + 0.10 * Math.exp(-Math.pow(gr / 0.9, 2));
+  const gk = Math.exp(-Math.pow(gr / 1.15, 2));
+  const c = lerpStops(GROUND_STOPS, Math.min(1, gr / 3.2));
+  let gb = (0.012 + 0.26 * gk) * (0.45 + 0.75 * rnd());
+  for (const [rr, wd, gain] of [[0.88, 0.030, 26], [1.38, 0.032, 20], [1.86, 0.036, 12]])
+    if (Math.abs(gr - rr) < wd) gb *= gain;
+  pos.push(gr * Math.cos(ga), gy, gr * Math.sin(ga));
+  col.push(c[0] * gb, c[1] * gb, c[2] * gb); siz.push(0.75 + 1.25 * rnd());
+}
+
+const SNOW_R = 4.8;
+for (let i = 0; i < 22000; i++) {
+  const r = SNOW_R * Math.sqrt(rnd()), a = rnd() * TAU;
+  let y = BASE_Y + 0.004 + 0.018 * rnd() + 0.075 * Math.exp(-Math.pow(r / 1.0, 2));
+  y += 0.010 * Math.sin(a * 7) * Math.exp(-Math.pow(r / 1.6, 2));
+  let edge = Math.min(1, Math.max(0, (SNOW_R - r) / (SNOW_R * 0.55)));
+  edge = edge * edge * (3 - 2 * edge);
+  const c = lerpStops(GROUND_STOPS, Math.min(1, r / 4.2));
+  let b = (0.070 + 0.280 * edge) * (0.45 + 0.85 * rnd());
+  if (rnd() < 0.06) b *= 3.6;
+  pos.push(r * Math.cos(a), y, r * Math.sin(a));
+  col.push(c[0] * b, c[1] * b, c[2] * b); siz.push(1.7 + 2.4 * rnd());
+}
+
+for (const [rr, wd, gain, n] of [[0.70, 0.014, 1.15, 8000], [1.08, 0.016, 0.95, 7000], [1.44, 0.018, 0.70, 5000]]) {
+  for (let i = 0; i < n; i++) {
+    const ra = rnd() * TAU;
+    const rw = rr + 0.055 * Math.sin(3 * ra + 1.1) + gauss() * wd;
+    const ry = BASE_Y + gauss() * 0.006;
+    const c = lerpStops(GROUND_STOPS, rw / 2.3);
+    const kk = (0.10 + 0.16 * rnd()) * gain;
+    pos.push(rw * Math.cos(ra), ry, rw * Math.sin(ra));
+    col.push(c[0] * kk, c[1] * kk, c[2] * kk);
+    siz.push(0.9 + 1.3 * rnd());
+  }
+}
+
+// 树顶爱心（参数方程）
+(function heart() {
+  const n = 16000, cy = H + 0.62, scale = 0.46;
+  for (let i = 0; i < n; i++) {
+    const tt = rnd() * TAU, st = Math.sin(tt), ct = Math.cos(tt);
+    const ox = 16 * st * st * st / 17;
+    const oy = (13 * ct - 5 * Math.cos(2 * tt) - 2 * Math.cos(3 * tt) - Math.cos(4 * tt)) / 17 + 0.36;
+    const r = Math.pow(rnd(), 0.34);
+    const x = ox * r * scale + gauss() * 0.006;
+    const y = oy * r * scale + gauss() * 0.006;
+    const z = gauss() * 0.045;
+    const shell = r > 0.86 ? 1 : 0;
+    const core = Math.exp(-Math.pow(Math.hypot(x, z) / 0.10, 2)) * 0.5;
+    const k = (0.55 + 0.55 * rnd()) * (0.7 + 0.7 * shell);
+    pos.push(x, cy + y, z);
+    col.push((1.00 * k + core * 0.9) * 0.85, (0.30 * k + core * 0.75) * 0.85, (0.62 * k + core * 0.9) * 0.85);
+    siz.push(0.55 + 0.65 * rnd() + 1.0 * core);
+  }
+})();
+
+for (let i = 0; i < 4000; i++) {
+  const dr = 3.1 * Math.sqrt(rnd()), da = rnd() * TAU;
+  const dy = BASE_Y + Math.pow(rnd(), 0.75) * 4.3;
+  const c = lerpStops(LEAF_STOPS, Math.min(1, dy / 3.6));
+  pos.push(dr * Math.cos(da), dy, dr * Math.sin(da));
+  col.push(c[0] * 0.10, c[1] * 0.10, c[2] * 0.10);
+  siz.push(0.6 + 1.1 * rnd());
+}
+
+const N = siz.length;
+const phase = new Float32Array(N);
+for (let i = 0; i < N; i++) phase[i] = Math.random();
+
+// ============================ WebGL 初始化 ============================
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false });
+if (!gl) { document.body.innerHTML = "<p style='color:#fff;font:16px sans-serif'>需要支持 WebGL2 的浏览器</p>"; throw new Error("no webgl2"); }
+
+const hasFloatRT = !!(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
+const RT_FMT = hasFloatRT ? [gl.RGBA16F, gl.HALF_FLOAT] : [gl.RGBA8, gl.UNSIGNED_BYTE];
+
+const VS = `
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_color;
+layout(location=2) in float a_size;
+layout(location=3) in float a_phase;
+uniform mat4 u_vp;
+uniform float u_time;
+uniform float u_px;
+uniform float u_gain;
+uniform float u_form;
+uniform float u_atten;
+out vec3 v_col;
+void main() {
+  float f = clamp((u_form - a_phase * 0.30) / 0.70, 0.0, 1.0);
+  f = f * f * (3.0 - 2.0 * f);
+  vec3 p = a_pos + vec3(
+    sin(u_time * 0.9 + a_phase * 6.2831) * 0.010 * f,
+    sin(u_time * 0.6 + a_phase * 12.0) * 0.008 * f,
+    cos(u_time * 0.8 + a_phase * 6.2831) * 0.010 * f);
+  vec4 vp = u_vp * vec4(p, 1.0);
+  gl_Position = vp;
+  float att = mix(1.0, 3.0 / max(0.7, -vp.z), u_atten);
+  gl_PointSize = clamp(a_size * u_px * att, 1.0, 30.0);
+  float tw = 0.80 + 0.28 * sin(u_time * 2.3 + a_phase * 6.2831);
+  float depth = clamp((-vp.z - 3.0) / 5.0, 0.0, 1.0);
+  vec3 haze = mix(vec3(1.0), vec3(0.66, 0.70, 0.95), depth * 0.45);
+  float fade = (1.0 - 0.60 * depth) * clamp(1.20 - 0.10 * max(0.0, -vp.z - 5.0), 0.45, 1.20);
+  v_col = a_color * haze * (u_gain * tw * fade * (0.25 + 0.75 * f));
+}`;
+
+const FS = `
+#version 300 es
+precision highp float;
+in vec3 v_col;
+out vec4 f_color;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(q, q);
+  if (r2 > 1.0) discard;
+  float a = exp(-r2 * 7.0) + 0.30 * exp(-r2 * 1.6);
+  f_color = vec4(v_col * a, 1.0);
+}`;
+
+const VS_FULL = `
+#version 300 es
+precision highp float;
+in vec2 a_p;
+out vec2 v_uv;
+void main() { v_uv = a_p * 0.5 + 0.5; gl_Position = vec4(a_p, 0.0, 1.0); }`;
+
+const FS_BG = `
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform vec2 u_res;
+out vec4 o;
+void main() {
+  vec2 p = (v_uv - 0.5) * vec2(u_res.x / u_res.y, 1.0);
+  float d = length(p);
+  vec3 c = mix(vec3(0.0028, 0.0058, 0.0115), vec3(0.0002, 0.0003, 0.0018), smoothstep(0.05, 1.0, d));
+  vec2 n1 = p - vec2(-0.30, 0.26);
+  c += vec3(0.10, 0.06, 0.34) * exp(-dot(n1, n1) * 6.0) * 0.12;
+  vec2 n2 = p - vec2(0.34, 0.10);
+  c += vec3(0.02, 0.10, 0.30) * exp(-dot(n2, n2) * 9.0) * 0.10;
+  vec2 n3 = p - vec2(0.0, 0.34);
+  c += vec3(0.34, 0.10, 0.26) * exp(-dot(n3, n3) * 26.0) * 0.16;
+  float h = smoothstep(-0.16, -0.34, p.y);
+  c += vec3(0.02, 0.04, 0.10) * h * 0.20;
+  o = vec4(c, 1.0);
+}`;
+
+const FS_BRIGHT = `
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_src;
+uniform float u_thresh;
+out vec4 o;
+void main() {
+  vec3 c = texture(u_src, v_uv).rgb;
+  float l = max(max(c.r, c.g), c.b);
+  float k = max(0.0, l - u_thresh) / max(0.0001, l);
+  o = vec4(c * k, 1.0);
+}`;
+
+const FS_BLUR = `
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_src;
+uniform vec2 u_dir;
+out vec4 o;
+void main() {
+  vec3 c = texture(u_src, v_uv).rgb * 0.227027;
+  c += (texture(u_src, v_uv + u_dir * 1.384615).rgb + texture(u_src, v_uv - u_dir * 1.384615).rgb) * 0.316216;
+  c += (texture(u_src, v_uv + u_dir * 3.230769).rgb + texture(u_src, v_uv - u_dir * 3.230769).rgb) * 0.070270;
+  o = vec4(c, 1.0);
+}`;
+
+const FS_COMP = `
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene, u_b1, u_b2, u_b3, u_b4;
+uniform vec2 u_res;
+uniform float u_expo;
+out vec4 o;
+
+vec3 aces(vec3 x) {
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+void main() {
+  vec2 uv = v_uv;
+  vec2 dv = uv - 0.5;
+  float r2 = dot(dv, dv);
+  vec2 off = dv * (r2 * 0.0035);
+  vec3 c;
+  c.r = texture(u_scene, uv + off).r;
+  c.g = texture(u_scene, uv).g;
+  c.b = texture(u_scene, uv - off).b;
+
+  vec3 bl = texture(u_b1, uv).rgb * 0.42
+          + texture(u_b2, uv).rgb * 0.26
+          + texture(u_b3, uv).rgb * 0.15
+          + texture(u_b4, uv).rgb * 0.10;
+
+  c = aces((c + bl) * u_expo);
+  c *= 1.0 - 0.40 * smoothstep(0.20, 0.80, r2 * 1.6);
+  c = pow(c, vec3(0.4545));
+
+  float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  c += (n - 0.5) / 255.0;
+  o = vec4(c, 1.0);
+}`;
+
+function prog(vs, fs) {
+  const c = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src.replace(/^\s+/, "")); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, c(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, c(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+const P_PT = prog(VS, FS);
+const P_BG = prog(VS_FULL, FS_BG);
+const P_BRIGHT = prog(VS_FULL, FS_BRIGHT);
+const P_BLUR = prog(VS_FULL, FS_BLUR);
+const P_COMP = prog(VS_FULL, FS_COMP);
+
+// 全屏四边形
+const quadBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const quadVAO = gl.createVertexArray();
+gl.bindVertexArray(quadVAO);
+gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindVertexArray(null);
+
+function drawQuad() {
+  gl.bindVertexArray(quadVAO);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindVertexArray(null);
+}
+
+// 粒子缓冲
+const data = new Float32Array(N * 8);
+for (let i = 0; i < N; i++) {
+  data[i*8+0] = pos[i*3+0]; data[i*8+1] = pos[i*3+1]; data[i*8+2] = pos[i*3+2];
+  data[i*8+3] = col[i*3+0]; data[i*8+4] = col[i*3+1]; data[i*8+5] = col[i*3+2];
+  data[i*8+6] = siz[i];
+  data[i*8+7] = phase[i];
+}
+const ptBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, ptBuf);
+gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+
+// 星空
+const STARS = 5200;
+const starData = new Float32Array(STARS * 8);
+for (let i = 0; i < STARS; i++) {
+  const th = Math.random() * TAU, el = Math.asin(Math.random() * 2 - 1);
+  const r = 9 + Math.random() * 11;
+  starData[i*8+0] = r * Math.cos(el) * Math.cos(th);
+  starData[i*8+1] = r * Math.cos(el) * Math.sin(th) * 0.85 + 1.4;
+  starData[i*8+2] = r * Math.sin(el);
+  const b = Math.pow(Math.random(), 2.6);
+  starData[i*8+3] = (0.72 + 0.28 * Math.random()) * (0.30 + 2.2 * b);
+  starData[i*8+4] = (0.80 + 0.20 * Math.random()) * (0.30 + 2.2 * b);
+  starData[i*8+5] = (1.00 - 0.08 * Math.random()) * (0.30 + 2.2 * b);
+  starData[i*8+6] = 0.9 + 2.2 * Math.random();
+  starData[i*8+7] = Math.random();
+}
+const starBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, starBuf);
+gl.bufferData(gl.ARRAY_BUFFER, starData, gl.STATIC_DRAW);
+
+function makeVAO(buf) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 32, 24);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 32, 28);
+  gl.bindVertexArray(null);
+  return vao;
+}
+const ptVAO = makeVAO(ptBuf);
+const starVAO = makeVAO(starBuf);
+
+// ============================ 后期 FBO ============================
+function makeRT(w, h) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, RT_FMT[0], w, h, 0, gl.RGBA, RT_FMT[1], null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { tex, fb, w, h };
+}
+
+let sceneRT = null, bloomRT = [], W = 1, Hh = 1;
+
+function buildTargets(w, h) {
+  W = w; Hh = h;
+  if (sceneRT) { gl.deleteTexture(sceneRT.tex); gl.deleteFramebuffer(sceneRT.fb); }
+  sceneRT = makeRT(w, h);
+  bloomRT.forEach(([a, b]) => {
+    gl.deleteTexture(a.tex); gl.deleteFramebuffer(a.fb);
+    gl.deleteTexture(b.tex); gl.deleteFramebuffer(b.fb);
+  });
+  bloomRT = [];
+  for (const div of [2, 4, 8, 16]) {
+    const lw = Math.max(2, Math.floor(w / div)), lh = Math.max(2, Math.floor(h / div));
+    bloomRT.push([makeRT(lw, lh), makeRT(lw, lh)]);
+  }
+}
+
+function resize() {
+  const dpr = 1;
+  const w = Math.max(2, Math.floor(innerWidth * dpr)), h = Math.max(2, Math.floor(innerHeight * dpr));
+  if (w === canvas.width && h === canvas.height) return;
+  canvas.width = w; canvas.height = h;
+  buildTargets(w, h);
+}
+canvas.width = Math.max(2, Math.floor(innerWidth));
+canvas.height = Math.max(2, Math.floor(innerHeight));
+buildTargets(canvas.width, canvas.height);
+addEventListener("resize", resize);
+
+// ============================ 矩阵 ============================
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy * Math.PI / 360);
+  return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0]);
+}
+function lookAt(eye, target, up) {
+  const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+  const norm=a=>{const l=Math.hypot(...a)||1e-9;return [a[0]/l,a[1]/l,a[2]/l];};
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const fwd=norm(sub(target,eye)), side=norm(cross(fwd,up)), up2=cross(side,fwd);
+  return new Float32Array([side[0],up2[0],-fwd[0],0, side[1],up2[1],-fwd[1],0,
+                           side[2],up2[2],-fwd[2],0, -dot(side,eye),-dot(up2,eye),dot(fwd,eye),1]);
+}
+function mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0;
+    for (let k = 0; k < 4; k++) s += a[k*4+r] * b[c*4+k];
+    o[c*4+r] = s;
+  }
+  return o;
+}
+
+// ============================ 状态 / 交互 ============================
+let az = 0.55, el = 0.16, dist = 7.8, targetZ = 1.62;
+let autoSpin = true, form = 1.0, time = 0, drag = null;
+let fps = 0, frames = 0, fpsT = performance.now();
+const EXPO = 0.85, THRESH = 0.85;
+
+canvas.addEventListener("mousedown", e => drag = [e.clientX, e.clientY]);
+addEventListener("mouseup", () => drag = null);
+addEventListener("mousemove", e => {
+  if (!drag) return;
+  az -= (e.clientX - drag[0]) * 0.006;
+  el = Math.min(1.10, Math.max(-0.55, el + (e.clientY - drag[1]) * 0.004));
+  drag = [e.clientX, e.clientY];
+});
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  dist = Math.min(12, Math.max(2.4, dist * (1 + Math.sign(e.deltaY) * 0.08)));
+}, { passive: false });
+addEventListener("keydown", e => {
+  if (e.code === "Space") { autoSpin = !autoSpin; e.preventDefault(); }
+  if (e.key === "f" || e.key === "F") { az = 0.55; el = 0.16; dist = 7.8; }
+});
+
+const statEl = document.getElementById("stat");
+const u = (p, n) => gl.getUniformLocation(p, n);
+
+// ============================ 渲染 ============================
+function renderScene(vp) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sceneRT.fb);
+  gl.viewport(0, 0, W, Hh);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+
+  gl.disable(gl.BLEND);
+  gl.useProgram(P_BG);
+  gl.uniform2f(u(P_BG, "u_res"), W, Hh);
+  drawQuad();
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(P_PT);
+  gl.uniformMatrix4fv(u(P_PT, "u_vp"), false, vp);
+  gl.uniform1f(u(P_PT, "u_time"), time);
+  gl.uniform1f(u(P_PT, "u_px"), Math.max(0.6, Hh / 720));
+  gl.uniform1f(u(P_PT, "u_form"), form);
+
+  gl.uniform1f(u(P_PT, "u_atten"), 0);
+  gl.uniform1f(u(P_PT, "u_gain"), 0.42);
+  gl.bindVertexArray(starVAO);
+  gl.drawArrays(gl.POINTS, 0, STARS);
+
+  gl.uniform1f(u(P_PT, "u_atten"), 1);
+  gl.uniform1f(u(P_PT, "u_gain"), 0.155);
+  gl.bindVertexArray(ptVAO);
+  gl.drawArrays(gl.POINTS, 0, N);
+  gl.bindVertexArray(null);
+  gl.disable(gl.BLEND);
+}
+
+function blurLevel(i) {
+  const rt = bloomRT[i][0], tmp = bloomRT[i][1];
+  gl.useProgram(P_BLUR);
+  gl.uniform1i(u(P_BLUR, "u_src"), 0);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tmp.fb);
+  gl.viewport(0, 0, rt.w, rt.h);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rt.tex);
+  gl.uniform2f(u(P_BLUR, "u_dir"), 1 / rt.w, 0);
+  drawQuad();
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fb);
+  gl.viewport(0, 0, rt.w, rt.h);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tmp.tex);
+  gl.uniform2f(u(P_BLUR, "u_dir"), 0, 1 / rt.h);
+  drawQuad();
+}
+
+function bloomPass() {
+  gl.disable(gl.BLEND);
+
+  // 第 0 级：场景亮部
+  gl.useProgram(P_BRIGHT);
+  gl.uniform1i(u(P_BRIGHT, "u_src"), 0);
+  gl.uniform1f(u(P_BRIGHT, "u_thresh"), THRESH);
+  const r0 = bloomRT[0][0];
+  gl.bindFramebuffer(gl.FRAMEBUFFER, r0.fb);
+  gl.viewport(0, 0, r0.w, r0.h);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneRT.tex);
+  drawQuad();
+  blurLevel(0);
+
+  // 逐级降采样 + 模糊
+  for (let i = 1; i < bloomRT.length; i++) {
+    const prev = bloomRT[i - 1][0], cur = bloomRT[i][0];
+    gl.useProgram(P_BRIGHT);
+    gl.uniform1i(u(P_BRIGHT, "u_src"), 0);
+    gl.uniform1f(u(P_BRIGHT, "u_thresh"), 0.0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, cur.fb);
+    gl.viewport(0, 0, cur.w, cur.h);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, prev.tex);
+    drawQuad();
+    blurLevel(i);
+  }
+}
+
+function composite() {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, W, Hh);
+  gl.disable(gl.BLEND);
+  gl.useProgram(P_COMP);
+  gl.uniform1i(u(P_COMP, "u_scene"), 0);
+  gl.uniform1i(u(P_COMP, "u_b1"), 1);
+  gl.uniform1i(u(P_COMP, "u_b2"), 2);
+  gl.uniform1i(u(P_COMP, "u_b3"), 3);
+  gl.uniform1i(u(P_COMP, "u_b4"), 4);
+  gl.uniform2f(u(P_COMP, "u_res"), W, Hh);
+  gl.uniform1f(u(P_COMP, "u_expo"), EXPO);
+
+  const ids = [sceneRT.tex, bloomRT[0][0].tex, bloomRT[1][0].tex, bloomRT[2][0].tex, bloomRT[3][0].tex];
+  ids.forEach((tex, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex); });
+  drawQuad();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  time += dt;
+  if (autoSpin) az += dt * 0.10;
+  if (form < 1.0) form = Math.min(1.0, form + dt / 1.8);
+
+  resize();
+
+  const ce = Math.cos(el);
+  const eye = [dist * ce * Math.sin(az), targetZ + dist * Math.sin(el), dist * ce * Math.cos(az)];
+  const vp = mul(perspective(38, W / Hh, 0.05, 80), lookAt(eye, [0, targetZ, 0], [0, 1, 0]));
+
+  renderScene(vp);
+  bloomPass();
+  composite();
+
+  frames++;
+  if (now - fpsT > 500) {
+    fps = frames * 1000 / (now - fpsT);
+    frames = 0; fpsT = now;
+    statEl.textContent = N.toLocaleString() + " 粒子 · " + fps.toFixed(0) + " FPS · " +
+      (autoSpin ? "自转" : "手动") + (hasFloatRT ? " · HDR" : " · LDR");
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
